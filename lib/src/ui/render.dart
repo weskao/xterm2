@@ -806,6 +806,19 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
       );
     }
 
+    final hasOverlays = selection != null ||
+        _controller.searchHighlights.isNotEmpty ||
+        _controller.highlights.isNotEmpty ||
+        _terminal.cursorLineHighlightMode;
+    final overlayBackgrounds =
+        _painter.theme.minimumContrastRatio > 1 && hasOverlays
+            ? _resolveOverlayBackgrounds(effectFirstLine, effectLastLine)
+            : null;
+    Color? Function(int)? backgroundForLine(int line) {
+      final row = overlayBackgrounds?[line];
+      return row == null ? null : (column) => row[column];
+    }
+
     var hasBlinkingText = false;
     for (var i = effectFirstLine; i <= effectLastLine; i++) {
       hasBlinkingText = _painter.paintLineForegrounds(
@@ -824,6 +837,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
               false => null,
             },
             cursorForeground: cursorForeground,
+            backgroundOverride: backgroundForLine(i),
           ) ||
           hasBlinkingText;
     }
@@ -839,6 +853,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
         false => null,
       },
       cursorForeground: cursorForeground,
+      backgroundForLine: backgroundForLine,
     );
 
     if (selection != null) {
@@ -849,6 +864,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
         effectFirstLine,
         effectLastLine,
         _painter.selectionForegroundColor,
+        backgroundForLine: backgroundForLine,
         cursorColumn: switch (shouldPaintBlockCursor && _focusNode.hasFocus) {
           true => cursorRenderColumn,
           false => null,
@@ -1029,6 +1045,52 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     paragraph.dispose();
   }
 
+  Map<int, Map<int, Color>> _resolveOverlayBackgrounds(
+      int firstLine, int lastLine) {
+    final backgrounds = <int, Map<int, Color>>{};
+    void addRange(BufferRange range, Color color) {
+      for (final segment in range.toSegments()) {
+        if (segment.line < firstLine) continue;
+        if (segment.line > lastLine) break;
+        final start = max(segment.start ?? 0, 0);
+        final end =
+            min(segment.end ?? _terminal.viewWidth, _terminal.viewWidth);
+        final row = backgrounds.putIfAbsent(segment.line, () => <int, Color>{});
+        for (var column = start; column < end; column++) {
+          final previous = row[column];
+          row[column] =
+              previous == null ? color : Color.alphaBlend(color, previous);
+        }
+      }
+    }
+
+    if (_terminal.cursorLineHighlightMode) {
+      final line = _terminal.buffer.absoluteCursorY;
+      addRange(
+          BufferRangeLine(
+              CellOffset(0, line), CellOffset(_terminal.viewWidth, line)),
+          _painter.cursorLineHighlightColor);
+    }
+    final search = _controller.searchHighlights;
+    for (var i = 0; i < search.length; i++) {
+      final range =
+          _visibleSearchHighlightRange(search[i], firstLine, lastLine);
+      if (range == null) continue;
+      addRange(
+          range,
+          i == _controller.currentSearchHighlight
+              ? _painter.searchHitBackgroundCurrentColor
+              : _painter.searchHitBackgroundColor);
+    }
+    for (final highlight in _controller.highlights) {
+      final range = highlight.rangeFor(_terminal.buffer)?.normalized;
+      if (range != null) addRange(range, highlight.color);
+    }
+    final selection = _controller.selectionFor(_terminal.buffer);
+    if (selection != null) addRange(selection, _painter.selectionColor);
+    return backgrounds;
+  }
+
   void _paintSelection(
     Canvas canvas,
     Offset offset,
@@ -1060,6 +1122,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     int firstLine,
     int lastLine,
     Color? foreground, {
+    Color? Function(int)? Function(int)? backgroundForLine,
     int? cursorColumn,
     Color? cursorForeground,
   }) {
@@ -1105,6 +1168,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
         cursorForeground: cursorForeground,
         foregroundOverride: foreground,
         ensureSelectionContrast: true,
+        backgroundOverride: backgroundForLine?.call(segment.line),
       );
       canvas.restore();
     }
@@ -1174,6 +1238,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     int lastLine, {
     required int? cursorColumn,
     required Color cursorForeground,
+    Color? Function(int)? Function(int)? backgroundForLine,
   }) {
     final clipPath = Path();
     var hasVisibleHighlights = false;
@@ -1225,6 +1290,7 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
         cursorForeground: cursorForeground,
         foregroundOverride: _painter.searchHitForegroundColor,
         ensureSelectionContrast: true,
+        backgroundOverride: backgroundForLine?.call(line),
       );
     }
     canvas.restore();

@@ -71,8 +71,8 @@ class TerminalPainter {
   final Map<int, Color> _specialColorOverrides = {};
 
   /// Glyph colors adjusted for [TerminalTheme.minimumContrastRatio], keyed by
-  /// (foreground, background, faint). Cleared when the theme changes.
-  final Map<(Color, Color, bool), Color> _contrastColors = {};
+  /// (foreground, cell background, overlay, faint). Cleared when the theme changes.
+  final Map<(Color, Color, Color?, bool), Color> _contrastColors = {};
 
   int _colorRevision = -1;
 
@@ -420,6 +420,7 @@ class TerminalPainter {
     Color? cursorForeground,
     Color? foregroundOverride,
     bool ensureSelectionContrast = false,
+    Color? Function(int column)? backgroundOverride,
   }) {
     final cellData = CellData.empty();
     final cellWidth = _cellSize.width;
@@ -457,6 +458,7 @@ class TerminalPainter {
           false => foregroundOverride,
         },
         ensureSelectionContrast: ensureSelectionContrast && i != cursorColumn,
+        backgroundOverride: backgroundOverride?.call(i),
       );
 
       if (charWidth == 2) {
@@ -485,6 +487,7 @@ class TerminalPainter {
     int? activeHyperlinkId,
     Color? foregroundOverride,
     bool ensureSelectionContrast = false,
+    Color? backgroundOverride,
   }) {
     final charCode = cellData.content & CellContent.codepointMask;
     if (charCode == 0) return;
@@ -507,10 +510,12 @@ class TerminalPainter {
       true => resolveSelectionForegroundColor(
           cellData,
           foregroundOverride: foregroundOverride,
+          backgroundOverride: backgroundOverride,
         ),
       false
           when foregroundOverride == null && _theme.minimumContrastRatio > 1 =>
-        _resolveMinimumContrastForegroundColor(cellData),
+        _resolveMinimumContrastForegroundColor(cellData,
+            backgroundOverride: backgroundOverride),
       false => resolveCellForegroundColor(
           cellData,
           foregroundOverride: foregroundOverride,
@@ -972,7 +977,15 @@ class TerminalPainter {
   Color resolveSelectionForegroundColor(
     CellData cellData, {
     Color? foregroundOverride,
+    Color? backgroundOverride,
   }) {
+    if (_theme.minimumContrastRatio > 1) {
+      return _resolveMinimumContrastForegroundColor(
+        cellData,
+        foregroundOverride: foregroundOverride,
+        backgroundOverride: backgroundOverride ?? selectionColor,
+      );
+    }
     final foreground = resolveCellForegroundColor(
       cellData,
       foregroundOverride: foregroundOverride,
@@ -997,34 +1010,38 @@ class TerminalPainter {
     };
   }
 
-  Color _resolveMinimumContrastForegroundColor(CellData cellData) {
-    final background = resolveCellBackgroundColor(cellData) ?? backgroundColor;
+  Color _resolveMinimumContrastForegroundColor(
+    CellData cellData, {
+    Color? foregroundOverride,
+    Color? backgroundOverride,
+  }) {
+    final cellBackground =
+        resolveCellBackgroundColor(cellData) ?? backgroundColor;
     final inverse =
         (cellData.flags & CellFlags.inverse != 0) != _reverseDisplay;
     final faint = !inverse && cellData.flags & CellFlags.faint != 0;
-    final foreground = switch (faint) {
-      // Blend toward the background: the channel-scaling dim would make faint
-      // text darker, not dimmer, on light backgrounds.
-      true => Color.lerp(
-          _resolveUndimmedForegroundColor(cellData),
-          background,
-          0.5,
-        )!,
-      false => resolveCellForegroundColor(cellData),
-    };
+    final rawForeground = foregroundOverride ??
+        (faint
+            ? _resolveUndimmedForegroundColor(cellData)
+            : resolveCellForegroundColor(cellData));
+    final key = (rawForeground, cellBackground, backgroundOverride, faint);
+    final cached = _contrastColors[key];
+    if (cached != null) return cached;
     if (_contrastColors.length > _maxContrastColorCacheSize) {
       _contrastColors.clear();
     }
-    final ratio = _theme.minimumContrastRatio;
-    return _contrastColors[(foreground, background, faint)] ??=
-        ensureContrastRatio(
-      foreground,
-      background,
-      switch (faint) {
-        true => ratio / 1.5,
-        false => ratio,
-      },
-    );
+    final background = backgroundOverride == null
+        ? cellBackground
+        : Color.alphaBlend(backgroundOverride, cellBackground);
+    // Blend toward the background so faint text dims on light backgrounds too.
+    final foreground =
+        faint ? Color.lerp(rawForeground, background, 0.5)! : rawForeground;
+    // Raster compositing rounds overlay channels to 8-bit values.
+    final ratio = backgroundOverride == null
+        ? _theme.minimumContrastRatio
+        : _theme.minimumContrastRatio * 1.02;
+    return _contrastColors[key] = ensureContrastRatio(
+        foreground, background, faint ? ratio / 1.5 : ratio);
   }
 
   Color _resolveUndimmedForegroundColor(CellData cellData) {
@@ -1098,6 +1115,14 @@ class TerminalPainter {
       true => _resolveLogicalForegroundColor(cellData),
       false => resolveBackgroundColor(cellData.background),
     };
+
+    if (_theme.minimumContrastRatio > 1) {
+      return (
+        background: cursorColor,
+        foreground: ensureContrastRatio(
+            cellBackground, cursorColor, _theme.minimumContrastRatio),
+      );
+    }
 
     if (_contrastRatio(cellForeground, cellBackground) < 1.5) {
       return (

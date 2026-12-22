@@ -173,6 +173,9 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
         keyboardAppearance: widget.keyboardAppearance,
         autocorrect: false,
         enableSuggestions: false,
+        // iOS would turn " ' -- into “ ‘ —, which shells reject.
+        smartQuotesType: SmartQuotesType.disabled,
+        smartDashesType: SmartDashesType.disabled,
         enableIMEPersonalizedLearning: false,
       );
 

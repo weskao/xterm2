@@ -653,6 +653,10 @@ class TerminalViewState extends State<TerminalView> {
   }
 
   void _onInsert(String text) {
+    // iOS Return also inserts "\n" after performAction(newline) already sent Enter.
+    if (text == '\n' && defaultTargetPlatform == TargetPlatform.iOS) {
+      return;
+    }
     if (isKittyModifierKeyCharacter(text)) {
       return;
     }
